@@ -12,7 +12,7 @@ glue described below:
   ACKs and retransmits, and returns one event. It never blocks and never calls
   a delay.
 - **`SX1231_Net.Frame_Codec`** (`SPARK_Mode (On)`): pure wire encode/decode
-  for the 3-byte header and payload, with exact success postconditions.
+  for the 4-byte header and payload, with exact success postconditions.
 - **`SX1231_Net.Dedupe`** (`SPARK_Mode (On)`): per-peer sequence tracking. It
   separates the pure query `Is_Duplicate` (unknown peer = `False`), the table
   update `Record_Peer` (named so because `Record` is an Ada reserved word),
@@ -28,16 +28,33 @@ A net frame is carried in the radio payload:
 | --- | --- | --- |
 | 1 | `Ctrl` | Bit 7 = kind: `0` DATA, `1` ACK. Bits 6 .. 0 are reserved and must be zero. |
 | 2 | `Src` | Sender node address. |
-| 3 | `Seq` | Sequence number, wraps modulo 256. |
-| 4 .. | Payload | DATA only; up to `Max_Net_Payload = 59` bytes. |
+| 3 | `Session` | Sender boot-session id (per-boot unique). |
+| 4 | `Seq` | Sequence number, wraps modulo 256. |
+| 5 .. | Payload | DATA only; up to `Max_Net_Payload = 58` bytes. |
 
-`Header_Size = 3`, `Max_Frame_Size = 62`, `Max_Net_Payload = 59`, and
+`Header_Size = 4`, `Max_Frame_Size = 62`, `Max_Net_Payload = 58`, and
 `Max_Rx_Buffered = 4` are public constants. `Net_Config` carries `Node_Addr`,
-`Broadcast_Addr` (default `16#FF#`), `Ack_Window_Ms` (1 .. 1000, default 30),
-`Max_Attempts` (1 .. 10, default 3), and `Retry_Gap_Ms` (0 .. 100, default 5).
-`Node_Addr` and `Broadcast_Addr` must differ; `Configure` has that
-precondition. `Decode_Frame` rejects an ACK frame that carries payload bytes:
-only a 3-byte ACK header is accepted.
+`Broadcast_Addr` (default `16#FF#`), `Session_Id`, `Ack_Window_Ms` (1 .. 1000,
+default 30), `Max_Attempts` (1 .. 10, default 3), and `Retry_Gap_Ms` (0 ..
+100, default 5). `Node_Addr` and `Broadcast_Addr` must differ; `Configure` has
+that precondition. `Decode_Frame` rejects an ACK frame that carries payload
+bytes: only a 4-byte ACK header is accepted.
+
+### Session semantics
+
+`Session_Id` in `Net_Config` deliberately has **no default**: a default would
+silently reintroduce the reboot bug. Every node must supply a per-boot
+differing Session_Id (for example `RP2040_SX1231_Bus.Boot_Session_Id`), and
+`Configure` stores it. `Encode_Data` puts it in the DATA header, ACKs carry
+the ACK-sender's session, and `Reinitialize` preserves the configuration
+(including `Session_Id`).
+
+On receipt, dedupe is keyed by `(Src, Session)`: a frame is a duplicate only
+when its Src and Session match a tracked peer and `Last_Seq - Seq < 16`
+(mod 256). A frame from the same Src but a different Session is always a new
+frame regardless of Seq, so a rebooted node that restarts at Seq 0 is
+delivered. ACK matching is unchanged and ignores the ACK's Session byte on
+receipt (Dest/Src/Seq vs Tx_Seq only).
 
 ## Sender policy
 
@@ -51,7 +68,9 @@ only a 3-byte ACK header is accepted.
   `Retry_Gap_Ms` unless `Max_Attempts` is reached. `Tx_Fault` faults the link.
 - An ACK matches only when `Dest = Node_Addr`, the link is waiting for an ACK
   or in a retry gap, at least one attempt has been made, `Src = Tx_Dest`, and
-  `Seq = Tx_Seq`. A matching ACK makes `Send_Result = Delivered`.
+  `Seq = Tx_Seq`. A matching ACK makes `Send_Result = Delivered`. The ACK's
+  Session byte is ignored on receipt, so a peer that rebooted between DATA and
+  ACK still acknowledges the in-flight frame.
 - The ACK window and retry gap use `Now_Ms` from the radio. When the window
   expires without an ACK, the link retries until `Max_Attempts`.
 - Final status is `Channel_Busy` when every attempt was busy, `No_Ack` when
@@ -75,19 +94,21 @@ only a 3-byte ACK header is accepted.
   head, tail, and count state covered by `Link_Invariant`). DATA for
   `Node_Addr` or `Broadcast_Addr` is checked against the dedupe table without
   modifying it (`Is_Duplicate`). New DATA with a free slot is appended, its
-  `(Src, Seq)` is recorded, and it is reported as `Data_Received`. New DATA
-  when the ring is full is dropped: it is not stored, not acknowledged, and
-  its `(Src, Seq)` is not recorded, so a retransmission of that `Seq` is
-  accepted once a slot frees. A duplicate is reported as
-  `Duplicate_Dropped` and is not stored again.
+  `(Src, Session, Seq)` is recorded, and it is reported as `Data_Received`.
+  New DATA when the ring is full is dropped: it is not stored, not
+  acknowledged, and its `(Src, Session, Seq)` is not recorded, so a
+  retransmission of that `Seq` is accepted once a slot frees. A duplicate is
+  reported as `Duplicate_Dropped` and is not stored again.
 - A new or duplicate unicast DATA frame is acknowledged by sending an ACK
   frame with `Src = Node_Addr` and the received `Seq` back to the sender.
   Duplicates are re-acknowledged immediately even when the ring is full.
   Broadcast DATA is delivered but never ACKed; a full ring also drops a new
   broadcast without recording dedupe.
-- Dedupe is per peer over a 16-sequence window: `Last_Seq - Seq < 16` (mod
-  256) is a duplicate. The table holds `Max_Peers = 8` peers; a new peer when
-  full evicts the deterministic round-robin slot `Next_Evict`.
+- Dedupe is per `(Src, Session)` peer over a 16-sequence window:
+  `Last_Seq - Seq < 16` (mod 256) is a duplicate. Different Src or different
+  Session is always a new frame. Each entry has a Session_Id (unused entries
+  have Session_Id = 0); the table holds `Max_Peers = 8` entries, and a new
+  peer when full evicts the deterministic round-robin slot `Next_Evict`.
 - `Get_Received` dequeues the oldest stored frame and returns `Fetched` once
   per stored frame, with the slot's `Rssi_dBm`; or `No_Data` with zeroed
   `Src`/`Payload`/`Len` and `Rssi_dBm = -127` when the ring is empty. Its
@@ -113,9 +134,11 @@ only a 3-byte ACK header is accepted.
 - In `SX1231_Link`, `Initialize` returns `Err_SPI_Fault` if no bus was
   attached with `Attach`; `Send_Frame` returns `Tx_Fault` for a fault or an
   `Unknown` radio mode, and `Recv_Frame` returns `Rx_Fault` for a fault, an
-  `Unknown` mode, or a radio left in TX mode. After a successful driver
-  `Receive`, `Recv_Frame` sets `Rssi_dBm := SX1231_Driver.Last_RSSI_dBm
-  (L.Radio)`; otherwise it sets `-127`. `Now_Ms` returns 0 before attachment.
+  `Unknown` mode, or a radio left in TX mode. `Recv_Frame` maps the driver's
+  `Err_No_Packet` explicitly to `Rx_Empty` (and treats `Err_Bad_Frame` as
+  empty too). After a successful driver `Receive`, `Recv_Frame` sets
+  `Rssi_dBm := SX1231_Driver.Last_RSSI_dBm (L.Radio)`; otherwise it sets
+  `-127`. `Now_Ms` returns 0 before attachment.
 
 ## Usage
 
@@ -144,7 +167,8 @@ procedure Example is
 begin
    Attach (Adp, Bus);
    Initialize (Adp, (others => <>), St);
-   Configure (L, (Node_Addr => 16#01#, others => <>));
+   Configure (L, (Node_Addr => 16#01#, Session_Id => 16#01#,
+                  others => <>));
 
    Start_Send (L, 16#02#, Payload, Sub);
    if Sub = Submitted then
@@ -190,13 +214,17 @@ These choices were needed to keep the engine SPARK-provable and to match the
 ## Adapter proof notes
 
 The adapter exposes the full `Adapter` record and keeps the address-to-bus
-pointer conversion in a nested `Conv_Pkg` (`SPARK_Mode => Off`) because GNAT
-rejects a private extension of a limited interface and generic instantiations
-inside primitive bodies with the early-call-region error `E0003`. For the same
-reason the driver-call glue `Glue` is declared `SPARK_Mode (On)` with
-`Global => null` contracts and its body is `SPARK_Mode (Off)` at the end of
-the package body. `Conv_Pkg` and `Glue` are part of the trusted computing base;
-all `SPARK_Mode (On)` adapter subprograms are proved.
+pointer conversions (both `To_Address` and `Conv`) inside `Conv_Pkg`
+(`SPARK_Mode => Off`) in the package spec. GNAT rejects a private extension
+of a limited interface, and any generic instantiation inside the package body
+(including a nested package body) breaks the early-call-region of the
+overriding primitive bodies with `E0003`; keeping both instantiations in the
+spec avoids that. The driver-call glue `Glue` is declared `SPARK_Mode (On)`
+with `Global => null` contracts and its body is `SPARK_Mode (Off)` at the end
+of the package body with no generic instantiations. `Conv_Pkg` and `Glue` are
+part of the trusted computing base; all `SPARK_Mode (On)` adapter subprograms
+are proved. The standalone host `alr build` now passes (it previously failed
+with `E0003`).
 
 ## Build, proof, and self-test
 
@@ -217,22 +245,23 @@ GNATprove level 2 and a 30 s timeout.
 
 | Package | SPARK mode | Proved checks | Unproved | Notes |
 | --- | --- | --- | --- | --- |
-| `SX1231_Net` | On | 102 | 0 | Sender/receiver state machine, 4-slot receive ring invariant, per-slot RSSI, `Outstanding_Sends <= 1`, fault/reinitialize contracts. |
-| `SX1231_Net.Frame_Codec` | On | 70 | 0 | Exact encode/decode success characterizations; ACK with payload rejected. |
-| `SX1231_Net.Dedupe` | On | 40 | 0 | Peer table invariant, separate query/record operations, duplicate preservation, new-frame recording. |
-| `SX1231_Net.SX1231_Link` | On | 31 | 0 | Status mapping, loop bounds, membership in `Link_Radio`, RSSI forwarding. |
+| `SX1231_Net` | On | 62 | 0 | Sender/receiver state machine, 4-byte header/session, 4-slot receive ring invariant, per-slot RSSI, `Outstanding_Sends <= 1`, fault/reinitialize contracts. |
+| `SX1231_Net.Frame_Codec` | On | 64 | 0 | Exact encode/decode success characterizations with Session byte; ACK with payload rejected. |
+| `SX1231_Net.Dedupe` | On | 42 | 0 | Peer table invariant keyed by `(Src, Session)`; separate query/record operations, duplicate preservation, new-frame recording. |
+| `SX1231_Net.SX1231_Link` | On | 17 | 0 | Status mapping including explicit `Err_No_Packet -> Rx_Empty`, loop bounds, membership in `Link_Radio`, RSSI forwarding. |
 | `Conv_Pkg` and `Glue` | Off | 0 | 0 | Documented TCB glue for bus address conversion and driver calls. |
-| Crate total | On | 243 | 0 | Sum of the four package rows; the canonical run with the `sx1231` dependency proves 542 checks, 0 unproved. |
+| Crate total | On | 185 | 0 | Sum of the four package rows (proved proof checks per unit). The canonical run with the `sx1231` dependency proves 554 checks total (300 from `sx1231` + 254 from `sx1231_net`), 0 unproved; was 542 before the session byte. |
 
-Counting method: each row counts every passed check reported per unit (flow
-checks plus proof checks); the crate total is the sum of its package rows.
+Counting method: each row counts the proved proof checks reported per unit;
+the canonical GNATprove total additionally includes flow and dependency checks
+and is reported in the total row.
 
 ## Out of scope
 
 - Polled master/slave cycle and slot scheduling (the caller drives `Service`).
 - RTOS tasks, interrupt handlers, and board-specific bindings.
 - Multi-hop routing, retransmission of broadcast DATA, and encryption/AES.
-- Fragmentation or reassembly beyond the 59-byte payload limit.
+- Fragmentation or reassembly beyond the 58-byte payload limit.
 - More than one outstanding acknowledged send, and a receive ring larger
   than `Max_Rx_Buffered = 4` frames.
 - A separate ACK queue/retry timer; ACK loss is repaired by DATA retransmit

@@ -10,6 +10,7 @@ package SX1231_Net.Frame_Codec is
    procedure Encode_Frame
      (Kind    : Frame_Kind;
       Src     : U8;
+      Session : U8;
       Seq     : U8;
       Payload : Byte_Array;
       Frame   : out SX1231_Net.Frame_Buffer;
@@ -29,6 +30,7 @@ package SX1231_Net.Frame_Codec is
                  Frame (SX1231_Net.Header_Ctrl_Index) =
                    (if Kind = Ack_Frame then 16#80# else 16#00#)
                and then Frame (SX1231_Net.Header_Src_Index) = Src
+               and then Frame (SX1231_Net.Header_Session_Index) = Session
                and then Frame (SX1231_Net.Header_Seq_Index) = Seq
                and then
                  (for all K in 1 .. Payload'Length =>
@@ -52,6 +54,7 @@ package SX1231_Net.Frame_Codec is
       Raw_Len     : Natural;
       Kind        : out Frame_Kind;
       Src         : out U8;
+      Session     : out U8;
       Seq         : out U8;
       Payload     : out SX1231_Net.Net_Buffer;
       Payload_Len : out SX1231_Net.Net_Length;
@@ -73,7 +76,8 @@ package SX1231_Net.Frame_Codec is
                  (if (Raw (Raw'First) and SX1231_Net.Ctrl_Kind_Mask) /= 0
                   then Ack_Frame else Data_Frame)
                and then Src = Raw (Raw'First + 1)
-               and then Seq = Raw (Raw'First + 2)
+               and then Session = Raw (Raw'First + 2)
+               and then Seq = Raw (Raw'First + 3)
                and then Payload_Len = Raw_Len - SX1231_Net.Header_Size
                and then
                  (for all K in 1 .. Payload_Len =>
@@ -82,6 +86,7 @@ package SX1231_Net.Frame_Codec is
              else
                Kind = Data_Frame
                and then Src = 0
+               and then Session = 0
                and then Seq = 0
                and then Payload_Len = 0
                and then

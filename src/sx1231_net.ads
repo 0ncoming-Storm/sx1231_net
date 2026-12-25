@@ -6,19 +6,21 @@ package SX1231_Net is
 
    use type U8;
 
-   --  Wire format: a 3-byte header inside the radio payload.
-   --    [1] Ctrl: bit 7 = kind (0 = DATA, 1 = ACK), bits 6 .. 0 reserved
-   --               and must be zero.
-   --    [2] Src:  sender node address.
-   --    [3] Seq:  sequence number, wraps modulo 256.
-   --    [4 ..]    payload (DATA only).
-   Header_Size : constant := 3;
-   Max_Net_Payload : constant := SX1231_Codec.Max_Plain_Payload - 3;
+   --  Wire format: a 4-byte header inside the radio payload.
+   --    [1] Ctrl:    bit 7 = kind (0 = DATA, 1 = ACK), bits 6 .. 0 reserved
+   --                 and must be zero.
+   --    [2] Src:     sender node address.
+   --    [3] Session: sender boot-session id (per-boot unique).
+   --    [4] Seq:     sequence number, wraps modulo 256.
+   --    [5 ..]       payload (DATA only).
+   Header_Size : constant := 4;
+   Max_Net_Payload : constant := SX1231_Codec.Max_Plain_Payload - 4;
    Max_Frame_Size : constant := Header_Size + Max_Net_Payload;
 
-   Header_Ctrl_Index : constant := 1;
-   Header_Src_Index  : constant := 2;
-   Header_Seq_Index  : constant := 3;
+   Header_Ctrl_Index    : constant := 1;
+   Header_Src_Index     : constant := 2;
+   Header_Session_Index : constant := 3;
+   Header_Seq_Index     : constant := 4;
 
    Ctrl_Kind_Mask     : constant U8 := 16#80#;
    Ctrl_Reserved_Mask : constant U8 := 16#7F#;
@@ -31,22 +33,25 @@ package SX1231_Net is
    --  before the receiver refuses new DATA.
    Max_Rx_Buffered : constant := 4;
 
-   --  Per-peer dedupe table. Entries are used at most once per Src.
-   --  Next_Evict is the deterministic round-robin slot for a new peer
-   --  when the table is full.
+   --  Per-peer dedupe table. Entries are keyed by (Src, Session_Id) and
+   --  are used at most once per key; unused entries have Src = 0,
+   --  Session_Id = 0, and Last_Seq = 0. Next_Evict is the deterministic
+   --  round-robin slot for a new peer when the table is full.
    Max_Peers : constant := 8;
 
    type Peer_Entry is record
-      Src      : U8 := 0;
-      Last_Seq : U8 := 0;
-      Used     : Boolean := False;
+      Src        : U8 := 0;
+      Session_Id : U8 := 0;
+      Last_Seq   : U8 := 0;
+      Used       : Boolean := False;
    end record;
 
    type Peer_Array is array (1 .. Max_Peers) of Peer_Entry;
 
    type Peer_Table is record
       Entries    : Peer_Array :=
-        [others => (Src => 0, Last_Seq => 0, Used => False)];
+        [others => (Src => 0, Session_Id => 0, Last_Seq => 0,
+                    Used => False)];
       Next_Evict : Natural range 1 .. Max_Peers := 1;
    end record;
 
@@ -55,6 +60,7 @@ package SX1231_Net is
          (if T.Entries (I).Used
           then True
           else T.Entries (I).Src = 0
+            and then T.Entries (I).Session_Id = 0
             and then T.Entries (I).Last_Seq = 0))
       and then
       (for all I in Peer_Array'Range =>
@@ -63,6 +69,8 @@ package SX1231_Net is
                and then T.Entries (I).Used
                and then T.Entries (J).Used
              then T.Entries (I).Src /= T.Entries (J).Src
+               or else T.Entries (I).Session_Id /=
+                 T.Entries (J).Session_Id
              else True))));
 
    --  Abstract radio interface. The link engine only uses these three
@@ -100,6 +108,10 @@ package SX1231_Net is
    type Net_Config is record
       Node_Addr      : U8 := 16#01#;
       Broadcast_Addr : U8 := 16#FF#;
+      --  Session_Id has no default on purpose: a default would silently
+      --  reintroduce the reboot bug (a rebooted node reusing the old
+      --  session and its Seq 0 would be dropped as a duplicate).
+      Session_Id     : U8;
       Ack_Window_Ms  : Natural range 1 .. 1000 := 30;
       Max_Attempts   : Natural range 1 .. 10 := 3;
       Retry_Gap_Ms   : Natural range 0 .. 100 := 5;
@@ -183,8 +195,9 @@ package SX1231_Net is
                 and then
                   (for all I in Net_Buffer'Range => Payload (I) = 0));
 
-   --  Clear a radio fault so sends can be accepted again. Dedupe
-   --  history and any unread received frames are preserved.
+   --  Clear a radio fault so sends can be accepted again. The
+   --  configuration (including Session_Id), dedupe history, and any
+   --  unread received frames are preserved.
    procedure Reinitialize (L : in out Link)
    with Pre'Class => Link_Invariant (L),
         Global => null,
@@ -233,7 +246,9 @@ private
      (Idle, Waiting_Ack, Retry_Gap, Delivered, Failed);
 
    type Link is tagged limited record
-      Cfg              : Net_Config := (others => <>);
+      Cfg              : Net_Config :=
+        (Node_Addr => 16#01#, Broadcast_Addr => 16#FF#, Session_Id => 0,
+         Ack_Window_Ms => 30, Max_Attempts => 3, Retry_Gap_Ms => 5);
       State            : Send_State := Idle;
       Result           : Delivery_Status := Pending;
       Tx_Dest          : U8 := 0;

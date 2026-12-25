@@ -21,26 +21,34 @@ procedure SX1231_Net_Selftest is
 
    procedure Test_Frame_Codec is
       Empty   : constant Byte_Array (1 .. 0) := [others => 0];
-      P59     : Byte_Array (1 .. Max_Net_Payload);
+      Pmax    : Byte_Array (1 .. Max_Net_Payload);
       Frame   : Frame_Buffer := [others => 0];
       Len     : Natural := 999;
       Enc_Ok  : Boolean := False;
       Kind    : Frame_Kind := Ack_Frame;
       Src     : U8 := 99;
+      Session : U8 := 99;
       Seq     : U8 := 99;
       Out_Buf : Net_Buffer := [others => 0];
-      Out_Len : Net_Length := 59;
+      Out_Len : Net_Length := Max_Net_Payload;
       Dec_Ok  : Boolean := False;
       Raw     : Byte_Array (1 .. Max_Frame_Size) := [others => 0];
    begin
+      --  Header layout: Ctrl | Src | Session | Seq.
+      Check (Header_Size = 4 and then Max_Net_Payload = 58,
+             "header and payload constants");
+
       --  0-byte DATA payload round-trip.
-      Encode_Frame (Data_Frame, 16#02#, 16#07#, Empty, Frame, Len, Enc_Ok);
+      Encode_Frame
+        (Data_Frame, 16#02#, 16#A1#, 16#07#, Empty, Frame, Len, Enc_Ok);
       Check (Enc_Ok, "encode empty ok");
       Check (Len = Header_Size, "encode empty len");
       Check (Frame (1) = 16#00#, "encode empty ctrl");
       Check (Frame (2) = 16#02#, "encode empty src");
-      Check (Frame (3) = 16#07#, "encode empty seq");
-      Check ((for all I in 4 .. Max_Frame_Size => Frame (I) = 0),
+      Check (Frame (3) = 16#A1#, "encode empty session");
+      Check (Frame (4) = 16#07#, "encode empty seq");
+      Check ((for all I in Header_Size + 1 .. Max_Frame_Size =>
+                Frame (I) = 0),
              "encode empty tail zero");
 
       Decode_Frame
@@ -48,19 +56,22 @@ procedure SX1231_Net_Selftest is
          Raw_Len     => Len,
          Kind        => Kind,
          Src         => Src,
+         Session     => Session,
          Seq         => Seq,
          Payload     => Out_Buf,
          Payload_Len => Out_Len,
          Decode_Ok   => Dec_Ok);
       Check (Dec_Ok, "decode empty ok");
-      Check (Kind = Data_Frame and then Src = 16#02# and then Seq = 16#07#,
+      Check (Kind = Data_Frame and then Src = 16#02#
+             and then Session = 16#A1# and then Seq = 16#07#,
              "decode empty fields");
       Check (Out_Len = 0, "decode empty len");
       Check ((for all I in Out_Buf'Range => Out_Buf (I) = 0),
              "decode empty payload zero");
 
-      --  0-byte ACK round-trip.
-      Encode_Frame (Ack_Frame, 16#05#, 16#FE#, Empty, Frame, Len, Enc_Ok);
+      --  0-byte ACK round-trip; ACKs carry the ACK-sender's session.
+      Encode_Frame
+        (Ack_Frame, 16#05#, 16#5A#, 16#FE#, Empty, Frame, Len, Enc_Ok);
       Check (Enc_Ok, "encode ack ok");
       Check (Len = Header_Size, "encode ack len");
       Check (Frame (1) = 16#80#, "encode ack ctrl");
@@ -69,74 +80,82 @@ procedure SX1231_Net_Selftest is
          Raw_Len     => Len,
          Kind        => Kind,
          Src         => Src,
+         Session     => Session,
          Seq         => Seq,
          Payload     => Out_Buf,
          Payload_Len => Out_Len,
          Decode_Ok   => Dec_Ok);
       Check (Dec_Ok and then Kind = Ack_Frame, "decode ack kind");
-      Check (Src = 16#05# and then Seq = 16#FE#, "decode ack fields");
+      Check (Src = 16#05# and then Session = 16#5A#
+             and then Seq = 16#FE#, "decode ack fields");
 
-      --  59-byte maximum payload round-trip.
-      for I in P59'Range loop
-         P59 (I) := U8 (I + 16);
+      --  58-byte maximum payload round-trip.
+      for I in Pmax'Range loop
+         Pmax (I) := U8 (I + 16);
       end loop;
-      Encode_Frame (Data_Frame, 16#11#, 16#22#, P59, Frame, Len, Enc_Ok);
-      Check (Enc_Ok, "encode 59 ok");
-      Check (Len = Max_Frame_Size, "encode 59 len");
+      Encode_Frame
+        (Data_Frame, 16#11#, 16#22#, 16#33#, Pmax, Frame, Len, Enc_Ok);
+      Check (Enc_Ok, "encode 58 ok");
+      Check (Len = Max_Frame_Size, "encode 58 len");
       Check ((for all I in 1 .. Max_Net_Payload =>
-                Frame (Header_Size + I) = P59 (I)),
-             "encode 59 payload");
+                Frame (Header_Size + I) = Pmax (I)),
+             "encode 58 payload");
       Decode_Frame
         (Raw         => Frame (1 .. Len),
          Raw_Len     => Len,
          Kind        => Kind,
          Src         => Src,
+         Session     => Session,
          Seq         => Seq,
          Payload     => Out_Buf,
          Payload_Len => Out_Len,
          Decode_Ok   => Dec_Ok);
-      Check (Dec_Ok, "decode 59 ok");
-      Check (Out_Len = Max_Net_Payload, "decode 59 len");
-      Check ((for all I in P59'Range => Out_Buf (I) = P59 (I)),
-             "decode 59 payload");
-      Check (Src = 16#11# and then Seq = 16#22#, "decode 59 fields");
+      Check (Dec_Ok, "decode 58 ok");
+      Check (Out_Len = Max_Net_Payload, "decode 58 len");
+      Check ((for all I in Pmax'Range => Out_Buf (I) = Pmax (I)),
+             "decode 58 payload");
+      Check (Src = 16#11# and then Session = 16#22#
+             and then Seq = 16#33#, "decode 58 fields");
 
       --  Rejections: too long, ACK with payload, truncated, length
       --  mismatch, and every reserved-bit class.
       declare
-         P60 : Byte_Array (1 .. 60) := [others => 16#33#];
+         Ptoo : Byte_Array (1 .. Max_Net_Payload + 1) :=
+           [others => 16#33#];
       begin
          Encode_Frame
-           (Data_Frame, 1, 1, P60, Frame, Len, Enc_Ok);
-         Check (not Enc_Ok and Len = 0, "encode 60 rejected");
+           (Data_Frame, 1, 1, 1, Ptoo, Frame, Len, Enc_Ok);
+         Check (not Enc_Ok and Len = 0, "encode 59 rejected");
          Check ((for all I in Frame'Range => Frame (I) = 0),
-                "encode 60 frame zero");
+                "encode 59 frame zero");
       end;
 
       declare
          P1 : constant Byte_Array (1 .. 1) := [16#44#];
       begin
-         Encode_Frame (Ack_Frame, 1, 1, P1, Frame, Len, Enc_Ok);
+         Encode_Frame (Ack_Frame, 1, 1, 1, P1, Frame, Len, Enc_Ok);
          Check (not Enc_Ok and Len = 0, "encode ACK with payload");
          Check ((for all I in Frame'Range => Frame (I) = 0),
                 "encode ACK failure frame zero");
       end;
 
-      --  Truncated lengths: 0, 1, 2 and past the arriving data.
+      --  Truncated lengths: 0 .. Header_Size - 1 and past the data.
       for Bad_Len in 0 .. Header_Size - 1 loop
          Kind := Ack_Frame;
          Src := 77;
+         Session := 77;
          Seq := 77;
          Out_Buf := [others => 16#55#];
          Out_Len := 5;
          Decode_Frame
            (Raw => Raw, Raw_Len => Bad_Len,
-            Kind => Kind, Src => Src, Seq => Seq,
+            Kind => Kind, Src => Src, Session => Session, Seq => Seq,
             Payload => Out_Buf, Payload_Len => Out_Len,
             Decode_Ok => Dec_Ok);
          Check (not Dec_Ok, "decode truncated rejected");
-         Check (Kind = Data_Frame and then Src = 0 and then Seq = 0
-                and then Out_Len = 0, "decode truncated zero fields");
+         Check (Kind = Data_Frame and then Src = 0 and then Session = 0
+                and then Seq = 0 and then Out_Len = 0,
+                "decode truncated zero fields");
          Check ((for all I in Out_Buf'Range => Out_Buf (I) = 0),
                 "decode truncated zero payload");
       end loop;
@@ -144,7 +163,7 @@ procedure SX1231_Net_Selftest is
       Raw := [others => 0];
       Decode_Frame
         (Raw => Raw (1 .. 10), Raw_Len => 11,
-         Kind => Kind, Src => Src, Seq => Seq,
+         Kind => Kind, Src => Src, Session => Session, Seq => Seq,
          Payload => Out_Buf, Payload_Len => Out_Len,
          Decode_Ok => Dec_Ok);
       Check (not Dec_Ok, "decode length mismatch rejected");
@@ -152,7 +171,7 @@ procedure SX1231_Net_Selftest is
       Raw := [others => 0];
       Decode_Frame
         (Raw => Raw, Raw_Len => Max_Frame_Size + 1,
-         Kind => Kind, Src => Src, Seq => Seq,
+         Kind => Kind, Src => Src, Session => Session, Seq => Seq,
          Payload => Out_Buf, Payload_Len => Out_Len,
          Decode_Ok => Dec_Ok);
       Check (not Dec_Ok, "decode over max length rejected");
@@ -163,13 +182,15 @@ procedure SX1231_Net_Selftest is
          Raw (1) := U8 (Ctrl);
          Raw (2) := 16#05#;
          Raw (3) := 16#07#;
+         Raw (4) := 16#09#;
          Decode_Frame
            (Raw => Raw, Raw_Len => Header_Size,
-            Kind => Kind, Src => Src, Seq => Seq,
+            Kind => Kind, Src => Src, Session => Session, Seq => Seq,
             Payload => Out_Buf, Payload_Len => Out_Len,
             Decode_Ok => Dec_Ok);
          Check (not Dec_Ok, "decode reserved bits rejected");
-         Check (Src = 0 and then Seq = 0 and then Out_Len = 0,
+         Check (Src = 0 and then Session = 0 and then Seq = 0
+                and then Out_Len = 0,
                 "decode reserved bits zero fields");
       end loop;
 
@@ -178,7 +199,7 @@ procedure SX1231_Net_Selftest is
       Raw (1) := 16#81#;
       Decode_Frame
         (Raw => Raw, Raw_Len => Header_Size,
-         Kind => Kind, Src => Src, Seq => Seq,
+         Kind => Kind, Src => Src, Session => Session, Seq => Seq,
          Payload => Out_Buf, Payload_Len => Out_Len,
          Decode_Ok => Dec_Ok);
       Check (not Dec_Ok, "decode kind plus reserved rejected");
@@ -188,20 +209,23 @@ procedure SX1231_Net_Selftest is
       Raw (1) := 16#80#;
       Raw (2) := 16#05#;
       Raw (3) := 16#07#;
-      Raw (4) := 16#44#;
+      Raw (4) := 16#09#;
+      Raw (5) := 16#44#;
       Kind := Ack_Frame;
       Src := 77;
+      Session := 77;
       Seq := 77;
       Out_Buf := [others => 16#55#];
       Out_Len := 5;
       Decode_Frame
         (Raw => Raw, Raw_Len => Header_Size + 1,
-         Kind => Kind, Src => Src, Seq => Seq,
+         Kind => Kind, Src => Src, Session => Session, Seq => Seq,
          Payload => Out_Buf, Payload_Len => Out_Len,
          Decode_Ok => Dec_Ok);
       Check (not Dec_Ok, "decode ACK with payload rejected");
-      Check (Kind = Data_Frame and then Src = 0 and then Seq = 0
-             and then Out_Len = 0, "decode ACK with payload zero fields");
+      Check (Kind = Data_Frame and then Src = 0 and then Session = 0
+             and then Seq = 0 and then Out_Len = 0,
+             "decode ACK with payload zero fields");
       Check ((for all I in Out_Buf'Range => Out_Buf (I) = 0),
              "decode ACK with payload zero payload");
 
@@ -211,15 +235,17 @@ procedure SX1231_Net_Selftest is
    procedure Test_Dedupe is
       T   : Peer_Table;
       Res : Dedupe_Result := Duplicate;
+      Default_Session : constant U8 := 1;
 
       procedure Expect
         (Src  : U8;
          Seq  : U8;
          Want : Dedupe_Result;
-         Msg  : String)
+         Msg  : String;
+         Session : U8 := Default_Session)
       is
       begin
-         Check_And_Update (T, Src, Seq, Res);
+         Check_And_Update (T, Src, Session, Seq, Res);
          Check (Res = Want, Msg);
          Check (Peer_Table_Invariant (T), Msg & " invariant");
       end Expect;
@@ -250,12 +276,33 @@ procedure SX1231_Net_Selftest is
       declare
          Q : Peer_Table;
       begin
-         Check (not Is_Duplicate (Q, 42, 7), "dedupe query unknown false");
-         Record_Peer (Q, 42, 7);
-         Check (Is_Duplicate (Q, 42, 7), "dedupe query recorded duplicate");
-         Check (not Is_Duplicate (Q, 42, 20),
+         Check (not Is_Duplicate (Q, 42, 7, 7),
+                "dedupe query unknown false");
+         Record_Peer (Q, 42, 7, 7);
+         Check (Is_Duplicate (Q, 42, 7, 7),
+                "dedupe query recorded duplicate");
+         Check (not Is_Duplicate (Q, 42, 7, 20),
                 "dedupe query outside window false");
+         Check (not Is_Duplicate (Q, 42, 8, 7),
+                "dedupe query different session false");
          Check (Peer_Table_Invariant (Q), "dedupe query record invariant");
+      end;
+
+      --  Same Src, different Session: Seq 0 is accepted after Seq 5.
+      declare
+         S : Peer_Table;
+      begin
+         Check_And_Update (S, 42, 7, 5, Res);
+         Check (Res = New_Frame, "session dedupe seq 5 new");
+         Check_And_Update (S, 42, 7, 0, Res);
+         Check (Res = Duplicate, "session dedupe same session seq 0 dup");
+         Check_And_Update (S, 42, 8, 0, Res);
+         Check (Res = New_Frame, "session dedupe diff session seq 0 new");
+         Check (Peer_Table_Invariant (S), "session dedupe invariant");
+         Check (S.Entries (1).Used and then S.Entries (1).Session_Id = 7
+                and then S.Entries (2).Used
+                and then S.Entries (2).Session_Id = 8,
+                "session dedupe keeps separate peer entries");
       end;
       Put_Line ("PASS dedupe");
    end Test_Dedupe;
@@ -485,13 +532,14 @@ procedure SX1231_Net_Selftest is
       Src      : U8;
       Seq      : U8;
       Payload  : Byte_Array;
-      Rssi_dBm : Integer)
+      Rssi_dBm : Integer;
+      Session  : U8 := 1)
    is
       Frame  : Frame_Buffer := [others => 0];
       Len    : Natural := 0;
       Enc_Ok : Boolean := False;
    begin
-      Encode_Frame (Kind, Src, Seq, Payload, Frame, Len, Enc_Ok);
+      Encode_Frame (Kind, Src, Session, Seq, Payload, Frame, Len, Enc_Ok);
       Check (Enc_Ok, "inject encode");
       Enqueue (M, Dest, Frame, Len, Rssi_dBm);
    end Inject;
@@ -502,22 +550,25 @@ procedure SX1231_Net_Selftest is
       Kind    : Frame_Kind;
       Src     : U8;
       Seq     : U8;
-      Payload : Byte_Array)
+      Payload : Byte_Array;
+      Session : U8 := 1)
    is
    begin
-      Inject (M, Dest, Kind, Src, Seq, Payload, -60);
+      Inject (M, Dest, Kind, Src, Seq, Payload, -60, Session);
    end Inject;
 
    procedure Configure_Link
-     (L     : in out Link;
-      Node  : U8;
-      Max_A : Natural := 3;
-      Window : Natural := 30;
-      Gap   : Natural := 5)
+     (L       : in out Link;
+      Node    : U8;
+      Max_A   : Natural := 3;
+      Window  : Natural := 30;
+      Gap     : Natural := 5;
+      Session : U8 := 1)
    is
       Cfg : constant Net_Config :=
         (Node_Addr      => Node,
          Broadcast_Addr => 16#FF#,
+         Session_Id     => Session,
          Ack_Window_Ms  => Window,
          Max_Attempts   => Max_A,
          Retry_Gap_Ms   => Gap);
@@ -1227,6 +1278,61 @@ procedure SX1231_Net_Selftest is
       Put_Line ("PASS mixed busy and sent");
    end Test_Mixed_Busy;
 
+   procedure Test_Session_Reboot is
+      LA : Link;
+      LB : Link;
+      Ev : Link_Event := Nothing;
+      St : Submit_Status := Submitted;
+      P  : Byte_Array (1 .. 1) := [0];
+   begin
+      Reset_Medium;
+      Configure_Link (LA, 1, Session => 1);
+      Configure_Link (LB, 2, Session => 1);
+
+      --  A sends Seq 0 .. 5; B delivers all six, so B's Last_Seq for
+      --  (Src 1, Session 1) is 5.
+      for Seq in 0 .. 5 loop
+         P (1) := U8 (Seq + 16#10#);
+         Start_Send (LA, 2, P, St);
+         Check (St = Submitted, "reboot pre send submitted");
+         LA.Service (Shared_A, Ev);
+         Check (Ev = Nothing
+                and then Shared_M.Last_Data (Header_Session_Index) = 1
+                and then Shared_M.Last_Data (Header_Seq_Index) = U8 (Seq),
+                "reboot pre header");
+         LB.Service (Shared_B, Ev);
+         Check (Ev = Data_Received, "reboot pre delivered");
+         Fetch_Expect (LB, 1, P, "reboot pre");
+         LA.Service (Shared_A, Ev);
+         Check (Ev = Send_Completed and then Send_Result (LA) = Delivered,
+                "reboot pre acked");
+      end loop;
+
+      --  A reboots: it re-Configures with Session 2, so Seq restarts at 0.
+      Configure_Link (LA, 1, Session => 2);
+      P (1) := 16#A5#;
+      Start_Send (LA, 2, P, St);
+      Check (St = Submitted, "reboot post send submitted");
+      LA.Service (Shared_A, Ev);
+      Check (Ev = Nothing
+             and then Shared_M.Last_Data (Header_Session_Index) = 2
+             and then Shared_M.Last_Data (Header_Seq_Index) = 0,
+             "reboot post header session 2 seq 0");
+      LB.Service (Shared_B, Ev);
+      Check (Ev = Data_Received, "reboot post seq 0 delivers");
+      Fetch_Expect (LB, 1, P, "reboot post");
+      LA.Service (Shared_A, Ev);
+      Check (Ev = Send_Completed and then Send_Result (LA) = Delivered,
+             "reboot post acked");
+
+      --  The same (session 2, seq 0) again is now a duplicate.
+      Inject (Shared_M, 2, Data_Frame, 1, 0, P, Session => 2);
+      LB.Service (Shared_B, Ev);
+      Check (Ev = Duplicate_Dropped, "reboot post duplicate session 2");
+      Fetch_Empty (LB, "reboot post duplicate");
+      Put_Line ("PASS session reboot");
+   end Test_Session_Reboot;
+
 begin
    Test_Frame_Codec;
    Test_Dedupe;
@@ -1248,6 +1354,7 @@ begin
    Test_Wrong_Dest;
    Test_Wrong_Ack;
    Test_Mixed_Busy;
+   Test_Session_Reboot;
    Test_Rssi_Association;
    Put_Line ("SELFTEST OK");
 end SX1231_Net_Selftest;

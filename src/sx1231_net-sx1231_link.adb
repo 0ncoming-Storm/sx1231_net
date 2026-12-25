@@ -155,7 +155,10 @@ package body SX1231_Net.SX1231_Link is
         or else SX1231_Driver.Current_Mode (L.Radio) = Unknown
       then
          St := Rx_Fault;
+      elsif Stat = Status_Code'(Err_No_Packet) then
+         St := Rx_Empty;
       else
+         --  Err_Bad_Frame: malformed frame ignored, caller sees empty.
          St := Rx_Empty;
       end if;
    end Recv_Frame;
@@ -170,20 +173,12 @@ package body SX1231_Net.SX1231_Link is
 
    package body Glue with SPARK_Mode => Off is
 
-      --  The RP2040 light runtime has an Ada.Tags stub without
-      --  Base_Address, which GNAT needs to expand 'Address on a
-      --  class-wide object. Take the pointer from 'Unchecked_Access and
-      --  convert the access value directly instead.
-      type Bus_Access is access all SX1231_Driver.Radio_Bus'Class;
-      function To_Address is new Ada.Unchecked_Conversion
-        (Bus_Access, System.Address);
-
       procedure Addr_Of
         (Bus  : in out SX1231_Driver.Radio_Bus'Class;
          Addr : out System.Address)
       is
       begin
-         Addr := To_Address (Bus'Unchecked_Access);
+         Addr := Conv_Pkg.To_Address (Bus'Unchecked_Access);
       end Addr_Of;
 
       procedure Init

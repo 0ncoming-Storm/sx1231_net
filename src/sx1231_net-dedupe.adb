@@ -3,9 +3,10 @@ pragma SPARK_Mode (On);
 package body SX1231_Net.Dedupe is
 
    function Is_Duplicate
-     (T   : SX1231_Net.Peer_Table;
-      Src : U8;
-      Seq : U8) return Boolean
+     (T       : SX1231_Net.Peer_Table;
+      Src     : U8;
+      Session : U8;
+      Seq     : U8) return Boolean
    is
       Found : Boolean := False;
       Last  : U8 := 0;
@@ -14,21 +15,25 @@ package body SX1231_Net.Dedupe is
          pragma Loop_Invariant
            (Found =
               (for some J in SX1231_Net.Peer_Array'First .. I - 1 =>
-                 T.Entries (J).Used and then T.Entries (J).Src = Src));
+                 T.Entries (J).Used and then T.Entries (J).Src = Src
+                 and then T.Entries (J).Session_Id = Session));
          pragma Loop_Invariant
            (if Found then
               (for some J in SX1231_Net.Peer_Array'First .. I - 1 =>
                  T.Entries (J).Used and then T.Entries (J).Src = Src
+                 and then T.Entries (J).Session_Id = Session
                  and then T.Entries (J).Last_Seq = Last));
          pragma Loop_Invariant
            (if Found then
               (for all J in SX1231_Net.Peer_Array'First .. I - 1 =>
                  (if T.Entries (J).Used and then T.Entries (J).Src = Src
+                    and then T.Entries (J).Session_Id = Session
                   then T.Entries (J).Last_Seq = Last)));
          pragma Loop_Variant (Increases => I);
          if not Found
            and then T.Entries (I).Used
            and then T.Entries (I).Src = Src
+           and then T.Entries (I).Session_Id = Session
          then
             Found := True;
             Last := T.Entries (I).Last_Seq;
@@ -39,9 +44,10 @@ package body SX1231_Net.Dedupe is
    end Is_Duplicate;
 
    procedure Record_Peer
-     (T   : in out SX1231_Net.Peer_Table;
-      Src : U8;
-      Seq : U8)
+     (T       : in out SX1231_Net.Peer_Table;
+      Src     : U8;
+      Session : U8;
+      Seq     : U8)
    is
       Found      : Boolean := False;
       Found_Idx  : Natural range 0 .. SX1231_Net.Max_Peers := 0;
@@ -52,12 +58,14 @@ package body SX1231_Net.Dedupe is
          pragma Loop_Invariant
            (Found =
               (for some J in SX1231_Net.Peer_Array'First .. I - 1 =>
-                 T.Entries (J).Used and then T.Entries (J).Src = Src));
+                 T.Entries (J).Used and then T.Entries (J).Src = Src
+                 and then T.Entries (J).Session_Id = Session));
          pragma Loop_Invariant
            (if Found then
               Found_Idx in 1 .. I - 1
               and then T.Entries (Found_Idx).Used
-              and then T.Entries (Found_Idx).Src = Src);
+              and then T.Entries (Found_Idx).Src = Src
+              and then T.Entries (Found_Idx).Session_Id = Session);
          pragma Loop_Invariant
            ((not Free_Found
              and then
@@ -72,7 +80,9 @@ package body SX1231_Net.Dedupe is
                                .. Free_Idx - 1 =>
                     T.Entries (J).Used)));
          pragma Loop_Variant (Increases => I);
-         if T.Entries (I).Used and then T.Entries (I).Src = Src then
+         if T.Entries (I).Used and then T.Entries (I).Src = Src
+           and then T.Entries (I).Session_Id = Session
+         then
             if not Found then
                Found := True;
                Found_Idx := I;
@@ -89,10 +99,12 @@ package body SX1231_Net.Dedupe is
          T.Entries (Found_Idx).Last_Seq := Seq;
       elsif Free_Found then
          T.Entries (Free_Idx) :=
-           (Used => True, Src => Src, Last_Seq => Seq);
+           (Used => True, Src => Src, Session_Id => Session,
+            Last_Seq => Seq);
       else
          T.Entries (T.Next_Evict) :=
-           (Used => True, Src => Src, Last_Seq => Seq);
+           (Used => True, Src => Src, Session_Id => Session,
+            Last_Seq => Seq);
          if T.Next_Evict = SX1231_Net.Max_Peers then
             T.Next_Evict := 1;
          else
@@ -102,16 +114,17 @@ package body SX1231_Net.Dedupe is
    end Record_Peer;
 
    procedure Check_And_Update
-     (T   : in out SX1231_Net.Peer_Table;
-      Src : U8;
-      Seq : U8;
-      Res : out Dedupe_Result)
+     (T       : in out SX1231_Net.Peer_Table;
+      Src     : U8;
+      Session : U8;
+      Seq     : U8;
+      Res     : out Dedupe_Result)
    is
    begin
-      if Is_Duplicate (T, Src, Seq) then
+      if Is_Duplicate (T, Src, Session, Seq) then
          Res := Duplicate;
       else
-         Record_Peer (T, Src, Seq);
+         Record_Peer (T, Src, Session, Seq);
          Res := New_Frame;
       end if;
    end Check_And_Update;

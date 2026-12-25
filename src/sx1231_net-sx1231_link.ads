@@ -7,10 +7,17 @@ with SX1231_Driver;
 package SX1231_Net.SX1231_Link is
    pragma Elaborate_Body;
 
-   --  Raw pointer conversion stays in this SPARK_Mode Off subpackage so
-   --  the adapter body has no generic instantiation before its primitive
-   --  bodies (GNAT early call region check, E0003).
+   --  Raw pointer conversions stay in this SPARK_Mode Off subpackage so
+   --  no generic instantiation appears inside the package body, which
+   --  would break the early call region of the overriding primitive
+   --  bodies (GNAT E0003). The RP2040 light runtime has an Ada.Tags stub
+   --  without Base_Address, which GNAT needs to expand 'Address on a
+   --  class-wide object; take the pointer from 'Unchecked_Access and
+   --  convert the access value directly instead.
    package Conv_Pkg with SPARK_Mode => Off is
+      type Bus_Access is access all SX1231_Driver.Radio_Bus'Class;
+      function To_Address is new Ada.Unchecked_Conversion
+        (Bus_Access, System.Address);
       type Bus_Ptr is access all SX1231_Driver.Radio_Bus'Class;
       function Conv is new Ada.Unchecked_Conversion
         (System.Address, Bus_Ptr);

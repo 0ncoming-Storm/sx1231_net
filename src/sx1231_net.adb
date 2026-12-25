@@ -153,6 +153,7 @@ package body SX1231_Net is
       Frame_Codec.Encode_Frame
         (Kind    => Frame_Codec.Data_Frame,
          Src     => L.Cfg.Node_Addr,
+         Session => L.Cfg.Session_Id,
          Seq     => L.Tx_Seq,
          Payload => L.Tx_Payload (1 .. L.Tx_Len),
          Frame   => Frame,
@@ -162,6 +163,7 @@ package body SX1231_Net is
 
    procedure Encode_Ack
      (Node_Addr : U8;
+      Session   : U8;
       Seq       : U8;
       Frame     : out Frame_Buffer;
       Len       : out Natural)
@@ -174,6 +176,7 @@ package body SX1231_Net is
       Frame_Codec.Encode_Frame
         (Kind    => Frame_Codec.Ack_Frame,
          Src     => Node_Addr,
+         Session => Session,
          Seq     => Seq,
          Payload => Empty,
          Frame   => Frame,
@@ -187,6 +190,7 @@ package body SX1231_Net is
       Raw_Len     : Natural;
       Kind        : out Frame_Codec.Frame_Kind;
       Src         : out U8;
+      Session     : out U8;
       Seq         : out U8;
       Payload     : out Net_Buffer;
       Payload_Len : out Net_Length;
@@ -200,6 +204,7 @@ package body SX1231_Net is
          Raw_Len     => Raw_Len,
          Kind        => Kind,
          Src         => Src,
+         Session     => Session,
          Seq         => Seq,
          Payload     => Payload,
          Payload_Len => Payload_Len,
@@ -277,6 +282,7 @@ package body SX1231_Net is
       Rx_St        : Rx_Result := Rx_Empty;
       Kind         : Frame_Codec.Frame_Kind := Frame_Codec.Data_Frame;
       Src          : U8 := 0;
+      Session      : U8 := 0;
       Seq          : U8 := 0;
       Payload      : Net_Buffer := [others => 0];
       Payload_Len  : Net_Length := 0;
@@ -323,18 +329,21 @@ package body SX1231_Net is
                exit;
             elsif Rx_Len <= Max_Frame_Size then
                Decode_Incoming
-                 (Frame, Rx_Len, Kind, Src, Seq, Payload, Payload_Len,
-                  Decode_Ok);
+                 (Frame, Rx_Len, Kind, Src, Session, Seq, Payload,
+                  Payload_Len, Decode_Ok);
                if Decode_Ok then
                   if Kind = Frame_Codec.Data_Frame then
                      if Dest = L.Cfg.Node_Addr
                        or else Dest = L.Cfg.Broadcast_Addr
                      then
-                        if Dedupe.Is_Duplicate (L.Peers, Src, Seq) then
+                        if Dedupe.Is_Duplicate
+                          (L.Peers, Src, Session, Seq)
+                        then
                            L.Dup_Pending := True;
                            if Dest /= L.Cfg.Broadcast_Addr then
                               Encode_Ack
-                                (L.Cfg.Node_Addr, Seq, Ack_Frame, Ack_Len);
+                                (L.Cfg.Node_Addr, L.Cfg.Session_Id, Seq,
+                                 Ack_Frame, Ack_Len);
                               Radio.Send_Frame
                                 (Src, Ack_Frame (1 .. Ack_Len), Ack_St);
                               if Ack_St = Tx_Fault then
@@ -343,14 +352,15 @@ package body SX1231_Net is
                               end if;
                            end if;
                         elsif L.Rx_Count < Max_Rx_Buffered then
-                           Dedupe.Record_Peer (L.Peers, Src, Seq);
+                           Dedupe.Record_Peer (L.Peers, Src, Session, Seq);
                            Append_Rx
                              (L, Src, Payload_Len, Payload, Rx_Rssi);
                            L.Data_Pending := True;
                            Received_New := True;
                            if Dest /= L.Cfg.Broadcast_Addr then
                               Encode_Ack
-                                (L.Cfg.Node_Addr, Seq, Ack_Frame, Ack_Len);
+                                (L.Cfg.Node_Addr, L.Cfg.Session_Id, Seq,
+                                 Ack_Frame, Ack_Len);
                               Radio.Send_Frame
                                 (Src, Ack_Frame (1 .. Ack_Len), Ack_St);
                               if Ack_St = Tx_Fault then
@@ -361,6 +371,10 @@ package body SX1231_Net is
                         end if;
                      end if;
                   elsif Kind = Frame_Codec.Ack_Frame then
+                     --  ACK matching uses Dest/Src/Seq vs Tx_Seq only;
+                     --  the ACK's Session byte is ignored on receipt, so
+                     --  a peer that rebooted between DATA and ACK still
+                     --  delivers the in-flight frame.
                      if Dest = L.Cfg.Node_Addr
                        and then L.State in Waiting_Ack | Retry_Gap
                        and then L.Attempts >= 1
