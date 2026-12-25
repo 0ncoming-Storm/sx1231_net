@@ -1,0 +1,10 @@
+/obj/
+/bin/
+/lib/
+/config/
+/alire/
+*.o
+*.ali
+*.bexch
+/tests/obj/
+/tests/bin/
