@@ -267,6 +267,15 @@ and is reported in the total row.
 - A separate ACK queue/retry timer; ACK loss is repaired by DATA retransmit
   and duplicate detection as described above.
 
+## Related crates
+
+- [sx1231](https://github.com/0ncoming-Storm/sx1231) — the
+  hardware-agnostic SX1231H/RFM69HCW driver this crate's
+  `SX1231_Link` adapter binds to.
+- [sx1231_rp2040](https://github.com/0ncoming-Storm/sx1231_rp2040) —
+  RP2040 HAL bus adapter; provides `Boot_Session_Id` for
+  `Net_Config.Session_Id`.
+
 ## License
 
 MIT. See `LICENSE`.
